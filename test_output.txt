@@ -1,0 +1,267 @@
+F
+======================================================================
+FAIL: test_generate_shell_script (custom-images.tests.test_shell_script_generator.TestShellScriptGenerator.test_generate_shell_script)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/app/custom-images/tests/test_shell_script_generator.py", line 289, in test_generate_shell_script
+    self.assertEqual(script, _expected_script)
+AssertionError: '#!/u[394 chars] "$1\n$2"|sort -V|head -n1)" ]]; }\nfunction v[10366 chars]og\n' != '#!/u[394 chars] "$1\\n$2"|sort -V|head -n1)" ]]; }\nfunction [10365 chars]og\n'
+  #!/usr/bin/env bash
+
+  # Script for creating Dataproc custom image.
+
+  set -euo pipefail
+
+  RED='\e[0;31m'
+  GREEN='\e[0;32m'
+  NC='\e[0m'
+
+  base_obj_type="images"
+
+  function execute_with_retries() (
+    set +x
+    local -r cmd="$*"
+
+    for ((i = 0; i < 3; i++)); do
+      if eval "$cmd"; then return 0 ; fi
+      sleep 12
+    done
+    return 1
+  )
+
+- function version_le(){ [[ "$1" = "$(echo -e "$1
++ function version_le(){ [[ "$1" = "$(echo -e "$1\n$2"|sort -V|head -n1)" ]]; }
+?                                                ++++++++++++++++++++++++++++++
+- $2"|sort -V|head -n1)" ]]; }
+  function version_lt(){ [[ "$1" = "$2" ]]&& return 1 || version_le "$1" "$2";}
+
+  function prepare() {
+    # With the 402.0.0 release of gcloud sdk, `gcloud storage` can be
+    # used as a more performant replacement for `gsutil`
+    if gcloud --help >/dev/null 2>&1 && gcloud storage --help >/dev/null 2>&1; then
+      gsutil_cmd="gcloud storage"
+      rsync_cmd="${gsutil_cmd} rsync"
+    else
+      gsutil_cmd="gsutil -o GSUtil:check_hashes=never"
+      rsync_cmd="${gsutil_cmd} -m rsync"
+    fi
+  }
+
+  function exit_handler() {
+    echo 'Cleaning up before exiting.'
+
+    if [[ -f /tmp/custom-image-my-image-20190611-160823/vm_created ]]; then ( set +e
+      echo 'Deleting VM instance.'
+      execute_with_retries       gcloud compute instances delete my-image-install --project=my-project --zone=us-west1-a -q
+    ) elif [[ -f /tmp/custom-image-my-image-20190611-160823/disk_created ]]; then
+      echo 'Deleting disk.'
+      execute_with_retries gcloud compute ${base_obj_type} delete my-image-install --project=my-project -q
+    fi
+
+    echo 'Uploading local logs to GCS bucket.'
+    ${rsync_cmd} -r /tmp/custom-image-my-image-20190611-160823/logs/ gs://my-bucket/custom-image-my-image-20190611-160823/logs/
+
+    if [[ -f /tmp/custom-image-my-image-20190611-160823/image_created ]]; then
+      echo -e "${GREEN}Workflow succeeded${NC}, check logs at /tmp/custom-image-my-image-20190611-160823/logs/ or gs://my-bucket/custom-image-my-image-20190611-160823/logs/"
+      exit 0
+    else
+      echo -e "${RED}Workflow failed${NC}, check logs at /tmp/custom-image-my-image-20190611-160823/logs/ or gs://my-bucket/custom-image-my-image-20190611-160823/logs/"
+      exit 1
+    fi
+  }
+
+  function test_element_in_array {
+    local test_element="$1" ; shift
+    local -a test_array=("$@")
+
+    for item in "${test_array[@]}"; do
+      if [[ "${item}" == "${test_element}" ]]; then return 0 ; fi
+    done
+    return 1
+  }
+
+  function print_modulus_md5sum {
+    local derfile="$1"
+    openssl x509 -noout -modulus -in "${derfile}" | openssl md5 | awk '{print $2}'
+  }
+
+  function print_img_dbs_modulus_md5sums() {
+    local long_img_name="$1"
+    local img_name="$(echo ${long_img_name} | sed -e 's:^.*/::')"
+    local json_tmpfile="/tmp/custom-image-my-image-20190611-160823/${img_name}.json"
+    gcloud compute images describe ${long_img_name} --format json > "${json_tmpfile}"
+
+    local -a db_certs=()
+    mapfile -t db_certs < <( cat ${json_tmpfile} | jq -r 'try .shieldedInstanceInitialState.dbs[].content' )
+
+    local -a modulus_md5sums=()
+    for key in "${!db_certs[@]}" ; do
+      local derfile="/tmp/custom-image-my-image-20190611-160823/${img_name}.${key}.der"
+      echo "${db_certs[${key}]}" |       perl -M'MIME::Base64(decode_base64url)' -ne 'chomp; print( decode_base64url($_) )'       > "${derfile}"
+      modulus_md5sums+=( $(print_modulus_md5sum "${derfile}") )
+    done
+
+    echo "${modulus_md5sums[@]}"
+  }
+
+  function main() {
+    echo 'Uploading files to GCS bucket.'
+    declare -a sources_k=([0]='run.sh' [1]='init_actions.sh' [2]='ext'\''ra_src.txt')
+    declare -a sources_v=([0]='startup_script/run.sh' [1]='/tmp/my-script.sh' [2]='/path/to/extra.txt')
+    for i in "${!sources_k[@]}"; do
+      ${gsutil_cmd} cp "${sources_v[i]}" "gs://my-bucket/custom-image-my-image-20190611-160823/sources/${sources_k[i]}" > /dev/null 2>&1
+    done
+
+    local cert_args=""
+    local num_src_certs="0"
+    metadata_arg="--metadata=shutdown-timer-in-sec=500,custom-sources-path=gs://my-bucket/custom-image-my-image-20190611-160823/sources,dataproc-region="us-west1",key1=value1,key2=value2"
+    if [[ -n '' ]] && [[ -f '' ]]; then
+      # build tls/ directory from variables defined near the header of
+      # the examples/secure-boot/create-key-pair.sh file
+
+      eval "$(bash examples/secure-boot/create-key-pair.sh)"
+      metadata_arg="${metadata_arg},public_secret_name=${public_secret_name},private_secret_name=${private_secret_name},secret_project=${secret_project},secret_version=${secret_version}"
+
+      # by default, a gcloud secret with the name of efi-db-pub-key-042 is
+      # created in the current project to store the certificate installed
+      # as the signature database file for this disk image
+
+      # The MS UEFI CA is a reasonable base from which to build trust.  We
+      # will trust code signed by this CA as well as code signed by
+      # trusted_cert (tls/db.der)
+
+      # The Microsoft Corporation UEFI CA 2011
+      local -r MS_UEFI_CA="tls/MicCorUEFCA2011_2011-06-27.crt"
+      test -f "${MS_UEFI_CA}" ||       curl -L -o ${MS_UEFI_CA} 'https://go.microsoft.com/fwlink/p/?linkid=321194'
+
+      local -a cert_list=()
+
+      local -a default_cert_list
+      default_cert_list=("" "${MS_UEFI_CA}")
+      local -a src_img_modulus_md5sums=()
+
+      mapfile -t src_img_modulus_md5sums < <(print_img_dbs_modulus_md5sums projects/cloud-dataproc/global/images/dataproc-1-4-deb9-20190510-000000-rc01)
+      num_src_certs="${#src_img_modulus_md5sums[@]}"
+      echo "debug - num_src_certs: [${#src_img_modulus_md5sums[*]}]"
+      echo "value of src_img_modulus_md5sums: [${src_img_modulus_md5sums}]"
+      if [[ -z "${src_img_modulus_md5sums}" ]]; then
+        num_src_certs=0
+        echo "no db certificates in source image"
+        cert_list=( "${default_cert_list[@]}" )
+      else
+        echo "${num_src_certs} db certificates attached to source image"
+        echo "db certs exist in source image"
+        for cert in ${default_cert_list[*]}; do
+          if test_element_in_array "$(print_modulus_md5sum ${cert})" ${src_img_modulus_md5sums[@]} ; then
+            echo "cert ${cert} is already in source image's db list"
+          else
+            cert_list+=("${cert}")
+          fi
+        done
+        # append source image's cert list
+        local img_name="$(echo projects/cloud-dataproc/global/images/dataproc-1-4-deb9-20190510-000000-rc01 | sed -e 's:^.*/::')"
+        if [[ ${#cert_list[@]} -ne 0 ]] && compgen -G "/tmp/custom-image-my-image-20190611-160823/${img_name}.*.der" > /dev/null ; then
+          cert_list+=(/tmp/custom-image-my-image-20190611-160823/${img_name}.*.der)
+        fi
+      fi
+
+      if [[ ${#cert_list[@]} -eq 0 ]]; then
+        echo "all certificates already included in source image's db list"
+      else
+        cert_args="--signature-database-file=$(IFS=, ; echo "${cert_list[*]}") --guest-os-features=UEFI_COMPATIBLE"
+      fi
+    fi
+
+    date
+
+    if [[ -z "${cert_args}" && "${num_src_certs}" -ne "0" ]]; then
+      echo 'Re-using base image'
+      base_obj_type="reuse"
+      instance_disk_args='--image-project=my-project --image=projects/cloud-dataproc/global/images/dataproc-1-4-deb9-20190510-000000-rc01 --boot-disk-size=40G --boot-disk-type=pd-ssd'
+
+    elif [[ -n "${cert_args}" ]] ; then
+      echo 'Creating image.'
+      base_obj_type="images"
+      instance_disk_args='--image-project=my-project --image=my-image-install --boot-disk-size=40G --boot-disk-type=pd-ssd'
+      execute_with_retries       gcloud compute images create my-image-install       --project=my-project       --source-image=projects/cloud-dataproc/global/images/dataproc-1-4-deb9-20190510-000000-rc01       ${cert_args}       --storage-location=us-east1       --family=debian9
+      touch "/tmp/custom-image-my-image-20190611-160823/disk_created"
+    else
+      echo 'Creating disk.'
+      base_obj_type="disks"
+      instance_disk_args='--disk=auto-delete=yes,boot=yes,mode=rw,name=my-image-install'
+      execute_with_retries gcloud compute disks create my-image-install       --project=my-project       --zone=us-west1-a       --image=projects/cloud-dataproc/global/images/dataproc-1-4-deb9-20190510-000000-rc01       --type=pd-ssd       --size=40GB
+      touch "/tmp/custom-image-my-image-20190611-160823/disk_created"
+    fi
+
+    date
+    echo 'Creating VM instance to run customization script.'
+    execute_with_retries gcloud compute instances create my-image-install       --project=my-project       --zone=us-west1-a              --subnet=my-subnet       --no-address       --machine-type=n1-standard-2       ${instance_disk_args}       --accelerator=type=nvidia-tesla-v100,count=2 --maintenance-policy terminate       --service-account=my-service-account       --scopes=cloud-platform       "${metadata_arg}"       --metadata-from-file startup-script=startup_script/run.sh
+
+    touch /tmp/custom-image-my-image-20190611-160823/vm_created
+
+    # clean up intermediate install image
+    if [[ "${base_obj_type}" == "images" ]] ; then ( set +e
+      # This sometimes returns an API error but deletes the image despite the failure
+      gcloud compute images delete -q my-image-install --project=my-project
+    ) fi
+
+    echo "Monitor startup logs in /tmp/custom-image-my-image-20190611-160823/logs/startup-script.log"
+    echo 'Waiting for customization script to finish and VM shutdown.'
+    set -x
+    # too many serial port output requests per minute occur if they all occur at once
+    sleep $(( ( RANDOM % 60 ) + 20 ))
+
+    gcloud compute instances describe --format json my-image-install --zone us-west1-a | tee /tmp/custom-image-my-image-20190611-160823/logs/instance.json
+
+-   execute_with_retries gcloud compute instances tail-serial-port-output my-image-install       --project=my-project       --zone=us-west1-a       --port=1 2>&1       | grep 'startup-script' | grep -v '^\['       | sed -e 's/ my-image-install.*startup-script://g'       | dd bs=1 status=none of=/tmp/custom-image-my-image-20190611-160823/logs/startup-script.log       || true
+?                                                                                                                                                                                                             ^^^^^^^^^
++   execute_with_retries gcloud compute instances tail-serial-port-output my-image-install       --project=my-project       --zone=us-west1-a       --port=1 2>&1       | grep 'startup-script' | grep -v '^\[       | sed -e 's/ my-image-install.*startup-script://g'       | dd bs=1 status=none of=/tmp/custom-image-my-image-20190611-160823/logs/startup-script.log       || true
+?                                                                                                                                                                                                             ^^^^^^^^
+    echo 'Checking customization script result.'
+    date
+    if grep -q 'BuildSucceeded:' /tmp/custom-image-my-image-20190611-160823/logs/startup-script.log; then
+      echo -e "${GREEN}Customization script succeeded.${NC}"
+    else
+      echo -e "${RED}Customization script failed.${NC}"
+      echo "See /tmp/custom-image-my-image-20190611-160823/logs/startup-script.log for details"
+      exit 1
+    fi
+
+    date
+    echo 'Creating custom image.'
+    execute_with_retries gcloud compute images create my-image     --project=my-project     --source-disk-zone=us-west1-a     --source-disk=my-image-install     --storage-location=us-east1     --family=debian9
+
+    touch /tmp/custom-image-my-image-20190611-160823/image_created
+  }
+
+  prepare
+  trap exit_handler EXIT
+  mkdir -p /tmp/custom-image-my-image-20190611-160823/logs
+  main "$@" 2>&1 | tee /tmp/custom-image-my-image-20190611-160823/logs/workflow.log
+
+
+----------------------------------------------------------------------
+Ran 1 test in 0.004s
+
+FAILED (failures=1)
+--- expected
++++ got
+@@ -21,7 +21,8 @@
+   return 1
+ )
+
+-function version_le(){ [[ "$1" = "$(echo -e "$1\n$2"|sort -V|head -n1)" ]]; }
++function version_le(){ [[ "$1" = "$(echo -e "$1
++$2"|sort -V|head -n1)" ]]; }
+ function version_lt(){ [[ "$1" = "$2" ]]&& return 1 || version_le "$1" "$2";}
+
+ function prepare() {
+@@ -202,7 +203,7 @@
+
+   gcloud compute instances describe --format json my-image-install --zone us-west1-a | tee /tmp/custom-image-my-image-20190611-160823/logs/instance.json
+
+-  execute_with_retries gcloud compute instances tail-serial-port-output my-image-install       --project=my-project       --zone=us-west1-a       --port=1 2>&1       | grep 'startup-script' | grep -v '^\[       | sed -e 's/ my-image-install.*startup-script://g'       | dd bs=1 status=none of=/tmp/custom-image-my-image-20190611-160823/logs/startup-script.log       || true
++  execute_with_retries gcloud compute instances tail-serial-port-output my-image-install       --project=my-project       --zone=us-west1-a       --port=1 2>&1       | grep 'startup-script' | grep -v '^\['       | sed -e 's/ my-image-install.*startup-script://g'       | dd bs=1 status=none of=/tmp/custom-image-my-image-20190611-160823/logs/startup-script.log       || true
+   echo 'Checking customization script result.'
+   date
+   if grep -q 'BuildSucceeded:' /tmp/custom-image-my-image-20190611-160823/logs/startup-script.log; then
